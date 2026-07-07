@@ -6106,7 +6106,13 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
         fputwc(L'\n', stat_log_fp);
     }
     if (InterlockedCompareExchange(&g_winnt_stat_atexit_armed, 1, 0) == 0) {
-        atexit(winnt_stat_print_stats);
+        /* Only dump the profiling counters to stderr at exit when explicitly
+         * requested. Otherwise every process would print them, which pollutes
+         * stderr and breaks tests that assert on empty child stderr
+         * (e.g. assert_separately). */
+        if (_wgetenv(L"RUBY_W32_LOG_STATS")) {
+            atexit(winnt_stat_print_stats);
+        }
         winnt_stat_init_apis();
     }
 
