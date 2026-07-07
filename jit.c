@@ -803,8 +803,14 @@ rb_jit_mark_executable(void *mem_block, uint32_t mem_size)
         return;
     }
 #ifdef _WIN32
-    DWORD old_protect;
-    if (!VirtualProtect(mem_block, mem_size, PAGE_EXECUTE_READ, &old_protect)) {
+    // Use VirtualAlloc(MEM_COMMIT, PAGE_EXECUTE_READ) rather than
+    // VirtualProtect: YJIT may mark a page-aligned range executable that
+    // includes trailing pages not yet committed by rb_jit_mark_writable (or
+    // decommitted by rb_jit_mark_unused during code GC). Unlike Linux
+    // mprotect, VirtualProtect fails with ERROR_INVALID_ADDRESS (487) on
+    // uncommitted pages, whereas MEM_COMMIT commits any such pages and sets
+    // the protection in one call, and is idempotent on already-committed ones.
+    if (VirtualAlloc(mem_block, mem_size, MEM_COMMIT, PAGE_EXECUTE_READ) == NULL) {
         rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, error: %lu",
             mem_block, (unsigned long)mem_size, (unsigned long)GetLastError());
     }
