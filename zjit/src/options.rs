@@ -293,10 +293,47 @@ pub enum DumpLIR {
     live_intervals,
 }
 
+/// Raw reference to an output file opened during boot: a RawFd on unix and
+/// a raw HANDLE (stored as usize) on Windows. It is re-wrapped in a File for
+/// each write and released again so that the file stays open.
+#[cfg(unix)]
+pub type RawFileRef = std::os::unix::io::RawFd;
+#[cfg(windows)]
+pub type RawFileRef = usize;
+
+/// Release a File into a [RawFileRef] without closing it.
+pub fn file_into_raw_ref(file: std::fs::File) -> RawFileRef {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::IntoRawFd;
+        file.into_raw_fd()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        file.into_raw_handle() as RawFileRef
+    }
+}
+
+/// Wrap a [RawFileRef] in a File. The caller must release it again with
+/// [file_into_raw_ref] to keep the file open.
+pub unsafe fn file_from_raw_ref(raw: RawFileRef) -> std::fs::File {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::FromRawFd;
+        unsafe { std::fs::File::from_raw_fd(raw) }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        unsafe { std::fs::File::from_raw_handle(raw as RawHandle) }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum DumpDisasm {
     Stdout,
-    File(std::os::unix::io::RawFd),
+    File(RawFileRef),
 }
 
 /// All compiler stages for --zjit-dump-lir=all.
@@ -598,9 +635,8 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
                     let path = format!("{directory}/zjit_{}.log", std::process::id());
                     match File::options().create(true).append(true).open(&path) {
                         Ok(file) => {
-                            use std::os::unix::io::IntoRawFd;
                             eprintln!("ZJIT disasm dump: {path}");
-                            options.dump_disasm = Some(DumpDisasm::File(file.into_raw_fd()));
+                            options.dump_disasm = Some(DumpDisasm::File(file_into_raw_ref(file)));
                         }
                         Err(err) => eprintln!("Failed to create {path}: {err}"),
                     }
@@ -757,7 +793,10 @@ mod tests {
 
         let options = unsafe { OPTIONS.as_ref() }.unwrap();
         match options.dump_disasm {
+            #[cfg(unix)]
             Some(DumpDisasm::File(fd)) => assert!(fd >= 0),
+            #[cfg(windows)]
+            Some(DumpDisasm::File(handle)) => assert!(handle != 0),
             _ => panic!("expected dump-disasm file output"),
         }
         assert!(expected_path.exists());

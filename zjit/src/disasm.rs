@@ -11,11 +11,11 @@ pub fn dump_disasm_addr_range(cb: &CodeBlock, start_addr: CodePtr, end_addr: Cod
         DumpDisasm::Stdout => println!("{disasm}"),
         DumpDisasm::File(fd) => {
             use std::io::Write;
-            use std::os::unix::io::{FromRawFd, IntoRawFd};
+            use crate::options::{file_from_raw_ref, file_into_raw_ref};
 
-            let mut file = unsafe { std::fs::File::from_raw_fd(*fd) };
+            let mut file = unsafe { file_from_raw_ref(*fd) };
             file.write_all(disasm.as_bytes()).unwrap();
-            let _ = file.into_raw_fd();
+            let _ = file_into_raw_ref(file);
         }
     }
 }
