@@ -146,6 +146,8 @@ macro_rules! define_split_jumps {
 define_split_jumps! {
     jbe => Jbe,
     je => Je,
+    // Assembler::jg() already exists, but doesn't split the block
+    jg_split => Jg,
     jge => Jge,
     jl => Jl,
     jne => Jne,
@@ -2703,12 +2705,36 @@ fn gen_throw(jit: &mut JITState, asm: &mut Assembler, function: &Function, state
     gen_side_exit(jit, asm, function, &SideExitReason::Throw, None, state);
 }
 
+/// Side-exit if a tagged Fixnum result computed with 64-bit arithmetic is out
+/// of the Fixnum range.
+///
+/// On LLP64 platforms (Windows x64), `long` is 32 bits, so a Fixnum only holds
+/// 31 bits (RUBY_FIXNUM_MAX = LONG_MAX / 2) although VALUE is 64 bits wide. The
+/// 64-bit overflow flag checked by the Fixnum fast paths then only trips near
+/// 2^63, and a result between 2^30 and 2^62 would stay Fixnum-tagged where
+/// Ruby requires a Bignum. On LP64 the overflow flag already matches the Fixnum
+/// range, so this emits nothing there.
+fn gen_guard_fixnum_range(jit: &mut JITState, asm: &mut Assembler, function: &Function, tagged: lir::Opnd, state: &FrameState, reason: SideExitReason) {
+    const FIXNUM_IS_NARROW: bool = (RUBY_FIXNUM_MAX as i64) < (i64::MAX >> 1);
+    if !FIXNUM_IS_NARROW {
+        return;
+    }
+    // Both bounds fit in a sign-extended 32-bit immediate.
+    let max_tagged = (RUBY_FIXNUM_MAX as i64) * 2 + 1;
+    let min_tagged = (RUBY_FIXNUM_MIN as i64) * 2 + 1;
+    asm.cmp(tagged, Opnd::Imm(max_tagged));
+    asm.jg_split(jit, side_exit(jit, function, state, reason));
+    asm.cmp(tagged, Opnd::Imm(min_tagged));
+    asm.jl(jit, side_exit(jit, function, state, reason));
+}
+
 /// Compile Fixnum + Fixnum
 fn gen_fixnum_add(jit: &mut JITState, asm: &mut Assembler, function: &Function, left: lir::Opnd, right: lir::Opnd, state: &FrameState) -> lir::Opnd {
     // Add left + right and test for overflow
     let left_untag = asm.sub(left, Opnd::Imm(1));
     let out_val = asm.add(left_untag, right);
     asm.jo(jit, side_exit(jit, function, state, FixnumAddOverflow));
+    gen_guard_fixnum_range(jit, asm, function, out_val, state, FixnumAddOverflow);
 
     out_val
 }
@@ -2718,7 +2744,9 @@ fn gen_fixnum_sub(jit: &mut JITState, asm: &mut Assembler, function: &Function, 
     // Subtract left - right and test for overflow
     let val_untag = asm.sub(left, right);
     asm.jo(jit, side_exit(jit, function, state, FixnumSubOverflow));
-    asm.add(val_untag, Opnd::Imm(1))
+    let out_val = asm.add(val_untag, Opnd::Imm(1));
+    gen_guard_fixnum_range(jit, asm, function, out_val, state, FixnumSubOverflow);
+    out_val
 }
 
 /// Compile Fixnum * Fixnum
@@ -2731,7 +2759,9 @@ fn gen_fixnum_mult(jit: &mut JITState, asm: &mut Assembler, function: &Function,
 
     // Test for overflow
     asm.jo_mul(jit, side_exit(jit, function, state, FixnumMultOverflow));
-    asm.add(out_val, Opnd::UImm(1))
+    let out_val = asm.add(out_val, Opnd::UImm(1));
+    gen_guard_fixnum_range(jit, asm, function, out_val, state, FixnumMultOverflow);
+    out_val
 }
 
 /// Compile Fixnum / Fixnum
@@ -2843,6 +2873,7 @@ fn gen_fixnum_lshift(jit: &mut JITState, asm: &mut Assembler, function: &Functio
     asm.jne(jit, side_exit(jit, function, state, FixnumLShiftOverflow));
     // Re-tag the output value
     let out_val = asm.add(out_val, 1.into());
+    gen_guard_fixnum_range(jit, asm, function, out_val, state, FixnumLShiftOverflow);
     out_val
 }
 
@@ -2893,7 +2924,9 @@ fn gen_box_fixnum(jit: &mut JITState, asm: &mut Assembler, function: &Function, 
     let val = asm.load_mem(val);
     let shifted = asm.lshift(val, Opnd::UImm(1));
     asm.jo(jit, side_exit(jit, function, state, BoxFixnumOverflow));
-    asm.or(shifted, Opnd::UImm(RUBY_FIXNUM_FLAG as u64))
+    let out_val = asm.or(shifted, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
+    gen_guard_fixnum_range(jit, asm, function, out_val, state, BoxFixnumOverflow);
+    out_val
 }
 
 fn gen_anytostring(asm: &mut Assembler, val: lir::Opnd, state: &FrameState) -> lir::Opnd {
