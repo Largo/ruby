@@ -1313,6 +1313,39 @@ fn gen_check_interrupts(jit: &mut JITState, asm: &mut Assembler, function: &Func
     let interrupt_flag = asm.load(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG));
     asm.test(interrupt_flag, interrupt_flag);
     asm.jnz(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
+
+    // With USE_VM_CLOCK (Windows), the timer thread doesn't set a timer interrupt
+    // but advances vm->clock, which RUBY_VM_INTERRUPTED_ANY() compares against
+    // ec->checked_clock. Check it too so that JIT code yields the GVL to other
+    // threads. The interpreter handles the interrupt after the side exit.
+    let (vm_clock, ec_checked_clock) = unsafe { (rb_zjit_runtime_offsets.vm_clock, rb_zjit_runtime_offsets.ec_checked_clock) };
+    if vm_clock >= 0 && ec_checked_clock >= 0 {
+        unsafe extern "C" {
+            static ruby_current_vm_ptr: *mut c_void;
+            fn rb_zjit_vm_clock_ticked(ec: EcPtr) -> bool;
+        }
+        asm_comment!(asm, "check the VM clock");
+        let vm_clock_ptr = unsafe { ruby_current_vm_ptr.byte_add(vm_clock as usize) };
+        let vm_clock_ptr = asm.load(Opnd::const_ptr(vm_clock_ptr as *const u8));
+        let clock = asm.load(Opnd::mem(32, vm_clock_ptr, 0));
+        asm.cmp(clock, Opnd::mem(32, EC, ec_checked_clock));
+
+        let hir_block_id = asm.current_block().hir_block_id;
+        let rpo_idx = asm.current_block().rpo_index;
+        let result_block = asm.new_block(hir_block_id, false, rpo_idx);
+        let result_edge = Target::Block(Box::new(lir::BranchEdge { target: result_block, args: vec![] }));
+        asm.je(jit, result_edge.clone());
+
+        // The time slice has expired. Exit if that made an interrupt pending.
+        let pending = asm_ccall!(asm, rb_zjit_vm_clock_ticked, EC);
+        asm.test(pending.with_num_bits(8), pending.with_num_bits(8));
+        asm.jnz(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
+        asm.jmp(result_edge);
+
+        asm.set_current_block(result_block);
+        let label = jit.get_label(asm, result_block, hir_block_id);
+        asm.write_label(label);
+    }
 }
 
 fn gen_hash_dup(asm: &mut Assembler, val: Opnd, state: &FrameState) -> lir::Opnd {

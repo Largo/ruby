@@ -1998,6 +1998,8 @@ pub struct rb_zjit_runtime_offsets {
     pub ractor_newobj_cache: i32,
     pub ractor_objspace: i32,
     pub ec_thread_ptr: i32,
+    pub vm_clock: i32,
+    pub ec_checked_clock: i32,
 }
 pub const ROBJECT_OFFSET_AS_HEAP_FIELDS: jit_bindgen_constants = 16;
 pub const ROBJECT_OFFSET_AS_ARY: jit_bindgen_constants = 16;

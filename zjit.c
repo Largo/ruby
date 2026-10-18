@@ -50,11 +50,24 @@ struct rb_zjit_runtime_offsets {
     // USE_VM_CLOCK (Windows) adds a field to rb_execution_context_t before
     // thread_ptr, so its offset differs from RUBY_OFFSET_EC_THREAD_PTR.
     int32_t ec_thread_ptr;
+    // With USE_VM_CLOCK, the timer thread only advances vm->clock, and
+    // RUBY_VM_INTERRUPTED_ANY() turns a change into a timer interrupt.
+    // These are the offsets of rb_vm_t::clock and rb_execution_context_t::
+    // checked_clock, or -1 when the platform doesn't use the VM clock.
+    int32_t vm_clock;
+    int32_t ec_checked_clock;
 };
 const struct rb_zjit_runtime_offsets rb_zjit_runtime_offsets = {
     .ractor_newobj_cache = offsetof(rb_ractor_t, newobj_cache),
     .ractor_objspace = offsetof(rb_ractor_t, objspace),
     .ec_thread_ptr = offsetof(rb_execution_context_t, thread_ptr),
+#if defined(USE_VM_CLOCK) && USE_VM_CLOCK
+    .vm_clock = offsetof(rb_vm_t, clock),
+    .ec_checked_clock = offsetof(rb_execution_context_t, checked_clock),
+#else
+    .vm_clock = -1,
+    .ec_checked_clock = -1,
+#endif
 };
 
 // Special JITFrame used by all C method calls. We don't control the native
@@ -65,6 +78,23 @@ const zjit_jit_frame_t rb_zjit_c_frame = (zjit_jit_frame_t) {
     .iseq = 0,
     .materialize_block_code = false,
 };
+
+// With USE_VM_CLOCK (Windows), JIT code calls this when vm->clock has moved
+// past ec->checked_clock. Like RUBY_VM_INTERRUPTED_ANY(), it acknowledges the
+// tick, but it raises the timer interrupt only if another thread of this
+// ractor could take over the GVL, so that single-threaded JIT code doesn't
+// side-exit on every time slice. Returns whether an interrupt is pending.
+bool
+rb_zjit_vm_clock_ticked(rb_execution_context_t *ec)
+{
+#if defined(USE_VM_CLOCK) && USE_VM_CLOCK
+    ec->checked_clock = rb_ec_vm_ptr(ec)->clock;
+    if (rb_ractor_living_thread_num(rb_ec_ractor_ptr(ec)) > 1) {
+        RUBY_VM_SET_TIMER_INTERRUPT(ec);
+    }
+#endif
+    return RUBY_VM_INTERRUPTED_ANY(ec);
+}
 
 void rb_zjit_profile_disable(const rb_iseq_t *iseq);
 int rb_zjit_insn_to_bare_insn(int insn);
