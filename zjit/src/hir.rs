@@ -9,7 +9,7 @@ use crate::{
     backend::lir::C_ARG_OPNDS, cast::IntoUsize, codegen::max_iseq_versions, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
 };
 use std::{
-    cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
+    cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, c_long, CStr}, fmt::Display, ptr, slice::Iter,
     sync::atomic::Ordering,
 };
 use crate::hir_type::{Type, types};
@@ -553,7 +553,7 @@ impl PtrPrintMap {
     }
 
     /// Map a Ruby ID (index into intern table) for printing
-    fn map_id(&self, id: u64) -> *const c_void {
+    fn map_id(&self, id: usize) -> *const c_void {
         self.map_ptr(id as *const c_void)
     }
 
@@ -6064,7 +6064,7 @@ impl Function {
                         match self.type_of(array).ruby_object() {
                             Some(array_obj) if array_obj.is_frozen() => {
                                 let length = unsafe { rb_jit_array_len(array_obj) };
-                                self.new_insn(Insn::Const { val: Const::CInt64(length) })
+                                self.new_insn(Insn::Const { val: Const::CInt64(length.into()) })
                             }
                             _ => insn_id,
                         }
@@ -6296,8 +6296,9 @@ impl Function {
                             && self.type_of(index).is_subtype(types::CInt64) => {
                         let array_obj = self.type_of(array).ruby_object().unwrap();
                         match (array_obj.is_frozen(), self.type_of(index).cint64_value()) {
-                            (true, Some(index)) => {
-                                let val = unsafe { rb_yarv_ary_entry_internal(array_obj, index) };
+                            // The index is a C long; on LLP64 (Windows) that is narrower than CInt64
+                            (true, Some(index)) if c_long::try_from(index).is_ok() => {
+                                let val = unsafe { rb_yarv_ary_entry_internal(array_obj, index as c_long) };
                                 self.new_insn(Insn::Const { val: Const::Value(val) })
                             }
                             _ => insn_id,
@@ -8363,7 +8364,7 @@ fn add_iseq_to_hir(
                     }
                     let target = state.stack_pop()?;
                     let bop = match method_id {
-                        x if x == ID!(include_p).0 => BOP_INCLUDE_P,
+                        x if x == ID!(include_p).0 as u64 => BOP_INCLUDE_P,
                         _ => {
                             fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::UnhandledDuparraySend(method_id)), recompile: None });
                             break;
@@ -8499,7 +8500,7 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_definedivar => {
                     // (ID id, IVC ic, VALUE pushval)
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let pushval = get_arg(pc, 2);
                     fn can_optimize(profiled_type: ProfiledType) -> Option<ShapeId> {
                         // Runtime immediates cannot pass the HeapBasicObject guard, so don't
@@ -8612,7 +8613,7 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_getconstant => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let allow_nil = state.stack_pop()?;
                     let klass = state.stack_pop()?;
                     let result = fun.push_insn(block, Insn::GetConstant { klass, id, allow_nil, state: exit_id });
@@ -9744,17 +9745,17 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_getglobal => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let result = fun.push_insn(block, Insn::GetGlobal { id, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_setglobal => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetGlobal { id, val, state: exit_id });
                 }
                 YARVINSN_getinstancevariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let ic = get_arg(pc, 1).as_ptr();
                     // ic is in arg 1
                     // Assume single-Ractor mode to omit gen_prepare_non_leaf_call on gen_getivar
@@ -9802,7 +9803,7 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_setinstancevariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let ic: *const iseq_inline_iv_cache_entry = get_arg(pc, 1).as_ptr();
                     // Assume single-Ractor mode to omit gen_prepare_non_leaf_call on gen_setivar
                     // TODO: We only really need this if self_val is a class/module
@@ -9861,13 +9862,13 @@ fn add_iseq_to_hir(
                     self_param = fun.push_insn(block, Insn::RefineType { val: unrefined_self_param, new_type: types::HeapBasicObject });
                 }
                 YARVINSN_getclassvariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let ic = get_arg(pc, 1).as_ptr();
                     let result = fun.push_insn(block, Insn::GetClassVar { id, ic, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_setclassvariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(pc, 0).as_usize());
                     let ic = get_arg(pc, 1).as_ptr();
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetClassVar { id, val, ic, state: exit_id });

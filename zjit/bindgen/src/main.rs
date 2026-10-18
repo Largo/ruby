@@ -70,6 +70,12 @@ fn main() {
         .blocklist_type("size_t")
         .blocklist_type("fpos_t")
 
+        // Ruby defines st_data_t as a pointer-width integer (uintptr_t). Keep
+        // the checked-in bindings portable between LP64 and LLP64 (Windows),
+        // where `unsigned long` is only 32 bits.
+        .blocklist_type("st_data_t")
+        .raw_line("pub type st_data_t = usize;")
+
         // Import YARV bytecode instruction constants
         .allowlist_type("ruby_vminsn_type")
 

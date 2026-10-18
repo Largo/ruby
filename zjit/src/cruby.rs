@@ -248,7 +248,7 @@ pub struct VALUE(pub usize);
 /// `0` is a sentinal value for IDs.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub struct ID(pub ::std::os::raw::c_ulong);
+pub struct ID(pub usize);
 
 /// Pointer to an ISEQ
 pub type IseqPtr = *const rb_iseq_t;
@@ -935,7 +935,7 @@ impl Display for ID {
 
 /// Produce a Ruby string from a Rust string slice
 pub fn rust_str_to_ruby(str: &str) -> VALUE {
-    unsafe { rb_utf8_str_new(str.as_ptr() as *const _, str.len() as i64) }
+    unsafe { rb_utf8_str_new(str.as_ptr() as *const _, str.len().try_into().unwrap()) }
 }
 
 /// Produce a Ruby ID from a Rust string slice
@@ -1653,14 +1653,14 @@ pub fn iseq_self_is_heap_object(iseq: IseqPtr, owner: VALUE) -> bool {
 /// Interned ID values for Ruby symbols and method names.
 /// See [type@crate::cruby::ID] and usages outside of ZJIT.
 pub(crate) mod ids {
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::AtomicUsize;
     /// Globals to cache IDs on boot. Atomic to use with relaxed ordering
     /// so reads can happen without `unsafe`. Synchronization done through
     /// the VM lock.
     macro_rules! def_ids {
         ($(name: $name:ident $(content: $content:literal)?)*) => {
             $(
-                pub static $name: AtomicU64 = AtomicU64::new(0);
+                pub static $name: AtomicUsize = AtomicUsize::new(0);
             )*
 
             pub(crate) fn init() {
