@@ -293,6 +293,17 @@ pub enum DumpLIR {
     live_intervals,
 }
 
+/// Directory for ZJIT's debugging output files (traces, iongraph dumps):
+/// /tmp on unix, and the user's temporary directory (%TMP%) on Windows,
+/// which has no /tmp.
+pub fn debug_output_dir() -> std::path::PathBuf {
+    if cfg!(unix) {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 /// Raw reference to an output file opened during boot: a RawFd on unix and
 /// a raw HANDLE (stored as usize) on Windows. It is re-wrapped in a File for
 /// each write and released again so that the file stays open.

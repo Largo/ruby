@@ -1053,7 +1053,8 @@ impl PerfettoTracer {
 
     pub fn new() -> Self {
         let pid = std::process::id();
-        let path = format!("/tmp/perfetto-{pid}.fxt");
+        let path = crate::options::debug_output_dir().join(format!("perfetto-{pid}.fxt"));
+        let path = path.to_string_lossy();
         let tracer = Self::create(&path, pid);
         eprintln!("ZJIT: writing trace exits to {path}");
         tracer

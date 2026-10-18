@@ -6790,8 +6790,9 @@ impl Function {
         }
 
         use std::io::Write;
-        let dir = format!("/tmp/zjit-iongraph-{}", std::process::id());
-        std::fs::create_dir_all(&dir).expect("Unable to create directory.");
+        let dir = crate::options::debug_output_dir().join(format!("zjit-iongraph-{}", std::process::id()));
+        let dir = dir.to_string_lossy();
+        std::fs::create_dir_all(&*dir).expect("Unable to create directory.");
         let sanitized = sanitize_for_filename(function_name);
         let path = format!("{dir}/func_{sanitized}.json");
         let mut file = std::fs::File::create(path).unwrap();
