@@ -3962,13 +3962,17 @@ AS_IF([test "$cross_compiling" = no],
     )
 )
 
-dnl YJIT additionally supports the native Microsoft x64 ABI on MinGW.
-dnl Keep this separate from JIT_TARGET_OK so this does not implicitly enable
-dnl the experimental ZJIT on a platform it has not enabled itself.
+dnl YJIT and ZJIT additionally support the native Microsoft x64 ABI on MinGW.
+dnl Keep these separate from JIT_TARGET_OK so that each JIT is enabled on a
+dnl platform only once it supports it.
 YJIT_TARGET_OK=$JIT_TARGET_OK
+ZJIT_TARGET_OK=$JIT_TARGET_OK
 AS_IF([test "$cross_compiling" = no],
     AS_CASE(["$target_cpu-$target_os"],
-        [x86_64-*mingw*|x64-*mingw*], [YJIT_TARGET_OK=yes]
+        [x86_64-*mingw*|x64-*mingw*], [
+            YJIT_TARGET_OK=yes
+            ZJIT_TARGET_OK=yes
+        ]
     )
 )
 
@@ -3991,7 +3995,7 @@ AC_ARG_ENABLE(zjit,
     AS_HELP_STRING([--enable-zjit],
     [enable experimental JIT compiler that requires Rust build tools. enabled by default on supported platforms if rustc 1.85.0+ is available]),
     [ZJIT_SUPPORT=$enableval],
-    [AS_CASE(["$JIT_TARGET_OK"],
+    [AS_CASE(["$ZJIT_TARGET_OK"],
         [yes], [
             rb_zjit_build_possible=no
             AC_MSG_CHECKING([prerequisites for ZJIT])dnl only checked when --enable-zjit is not specified
@@ -4044,10 +4048,6 @@ AS_CASE(["${YJIT_SUPPORT}"],
         AC_DEFINE_UNQUOTED(YJIT_SUPPORT, [$YJIT_SUPPORT])
     ])
     AC_DEFINE(USE_YJIT, 1)
-    AS_CASE(["$target_os"], [mingw*], [
-        dnl system libraries the Rust standard library (staticlib) pulls in
-        LIBS="$LIBS -lbcrypt -lntdll -luserenv -lsynchronization"
-    ])
 ], [
     AC_DEFINE(USE_YJIT, 0)
 ])
@@ -4142,6 +4142,9 @@ AS_IF([test -n "$RUST_LIB"], [
     AS_CASE(["$target_os"],[openbsd*],[
         # Link libc++abi (which requires libpthread) for _Unwind_* functions needed by rust stdlib
         LDFLAGS="$LDFLAGS -lpthread -lc++abi"
+    ],[mingw*],[
+        # System libraries the Rust standard library (staticlib) pulls in
+        LIBS="$LIBS -lbcrypt -lntdll -luserenv -lsynchronization"
     ])
 
     # absolute path to stop the "target" dir in src dir from interfering through VPATH
