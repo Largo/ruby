@@ -322,7 +322,9 @@ fn inline_string_to_s(fun: &mut hir::Function, block: hir::BlockId, recv: hir::I
 fn inline_thread_current(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], _state: hir::InsnId) -> Option<hir::InsnId> {
     let &[] = args else { return None; };
     let ec = fun.push_insn(block, hir::Insn::LoadEC);
-    let thread_ptr = fun.load_field(block, ec, FieldName::thread_ptr, RUBY_OFFSET_EC_THREAD_PTR, types::CPtr);
+    // Not RUBY_OFFSET_EC_THREAD_PTR: the offset depends on the platform (USE_VM_CLOCK)
+    let thread_ptr_offset = unsafe { rb_zjit_runtime_offsets.ec_thread_ptr };
+    let thread_ptr = fun.load_field(block, ec, FieldName::thread_ptr, thread_ptr_offset, types::CPtr);
     // TODO(max): Add Thread type. But Thread.current is not guaranteed to be an exact Thread.
     // You can make subclasses...
     let thread_self = fun.load_field(block, thread_ptr, FieldName::SelfParam, RUBY_OFFSET_THREAD_SELF, types::BasicObject);

@@ -47,10 +47,14 @@ enum zjit_struct_offsets {
 struct rb_zjit_runtime_offsets {
     int32_t ractor_newobj_cache;
     int32_t ractor_objspace;
+    // USE_VM_CLOCK (Windows) adds a field to rb_execution_context_t before
+    // thread_ptr, so its offset differs from RUBY_OFFSET_EC_THREAD_PTR.
+    int32_t ec_thread_ptr;
 };
 const struct rb_zjit_runtime_offsets rb_zjit_runtime_offsets = {
     .ractor_newobj_cache = offsetof(rb_ractor_t, newobj_cache),
     .ractor_objspace = offsetof(rb_ractor_t, objspace),
+    .ec_thread_ptr = offsetof(rb_execution_context_t, thread_ptr),
 };
 
 // Special JITFrame used by all C method calls. We don't control the native
