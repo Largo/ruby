@@ -664,6 +664,7 @@ impl Assembler {
                     }
                 }
                 Insn::Load { out, opnd } |
+                Insn::LoadSExt { out, opnd } |
                 Insn::LoadInto { dest: out, opnd } => {
                     *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
                     // Split stack membase on out before checking for memory write

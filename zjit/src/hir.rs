@@ -3004,7 +3004,10 @@ impl Function {
     }
 
     pub fn load_string_length(&mut self, block: BlockId, str: InsnId) -> InsnId {
-        self.load_field(block, str, FieldName::len, RUBY_OFFSET_RSTRING_LEN, types::CInt64)
+        // RString::len is a C long, which is narrower than CInt64 on LLP64
+        // (Windows). Load only the field's bits there; codegen sign-extends.
+        let num_bits = std::ffi::c_long::BITS as u8;
+        self.push_insn(block, Insn::LoadField { recv: str, id: FieldName::len, offset: RUBY_OFFSET_RSTRING_LEN, return_type: types::CInt64, num_bits })
     }
 
     /// Load `captured->code.iseq` from a `struct rb_captured_block *`.

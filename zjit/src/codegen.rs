@@ -778,7 +778,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::LoadSP => gen_load_sp(),
         &Insn::GetEP { level } => gen_get_ep(asm, level),
         Insn::LoadSelf => gen_load_self(asm),
-        &Insn::LoadField { recv, id, offset, return_type: _, num_bits } => gen_load_field(asm, opnd!(recv), id, offset, num_bits),
+        &Insn::LoadField { recv, id, offset, return_type, num_bits } => gen_load_field(asm, opnd!(recv), id, offset, return_type, num_bits),
         &Insn::StoreField { recv, id, offset, val, num_bits } => no_output!(gen_store_field(asm, opnd!(recv), id, offset, opnd!(val), num_bits)),
         &Insn::WriteBarrier { recv, val } => no_output!(gen_write_barrier(jit, asm, opnd!(recv), opnd!(val), function.type_of(val))),
         &Insn::IsBlockGiven { block_handler } => gen_is_block_given(asm, opnd!(block_handler)),
@@ -1384,11 +1384,16 @@ fn gen_load_self(asm: &mut Assembler) -> Opnd {
     asm.load(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF))
 }
 
-fn gen_load_field(asm: &mut Assembler, recv: Opnd, id: FieldName, offset: i32, num_bits: u8) -> Opnd {
+fn gen_load_field(asm: &mut Assembler, recv: Opnd, id: FieldName, offset: i32, return_type: Type, num_bits: u8) -> Opnd {
     gen_incr_counter(asm, Counter::load_field_count);
     asm_comment!(asm, "Load field id={id} offset={offset}");
     let recv = asm.load_mem(recv);
-    asm.load(Opnd::mem(num_bits, recv, offset))
+    if num_bits < return_type.num_bits() && return_type.is_subtype(types::CInt64) {
+        // A C long field read as CInt64 on LLP64 (e.g. RString::len on Windows)
+        asm.load_sext(Opnd::mem(num_bits, recv, offset))
+    } else {
+        asm.load(Opnd::mem(num_bits, recv, offset))
+    }
 }
 
 fn gen_store_field(asm: &mut Assembler, recv: Opnd, id: FieldName, offset: i32, val: Opnd, num_bits: u8) {
@@ -2093,7 +2098,7 @@ fn gen_string_copy(jit: &mut JITState, asm: &mut Assembler, function: &Function,
     if byte_size > STR_INLINE_STORE_MAX_BYTES {
         return gc_fastpath::gc_fastpath_new_obj(jit, asm, function, state, alloc_size, full_flags, klass,
             |asm, obj| {
-                asm.store(Opnd::mem(VALUE_BITS, obj, RUBY_OFFSET_RSTRING_LEN), Opnd::Imm(len));
+                asm.store(Opnd::mem(c_long::BITS as u8, obj, RUBY_OFFSET_RSTRING_LEN), Opnd::Imm(len.into()));
                 let src_obj = asm.load(Opnd::Value(src));
                 let src_ptr = asm.lea(Opnd::mem(64, src_obj, RUBY_OFFSET_RSTRING_AS_ARY));
                 let dst_ptr = asm.lea(Opnd::mem(64, obj, RUBY_OFFSET_RSTRING_AS_ARY));
@@ -2115,7 +2120,7 @@ fn gen_string_copy(jit: &mut JITState, asm: &mut Assembler, function: &Function,
 
     gc_fastpath::gc_fastpath_new_obj(jit, asm, function, state, alloc_size, full_flags, klass,
         |asm, obj| {
-            asm.store(Opnd::mem(VALUE_BITS, obj, RUBY_OFFSET_RSTRING_LEN), Opnd::Imm(len));
+            asm.store(Opnd::mem(c_long::BITS as u8, obj, RUBY_OFFSET_RSTRING_LEN), Opnd::Imm(len.into()));
             for (i, chunk) in string_bytes.chunks_exact(8).enumerate() {
                 let word = u64::from_le_bytes(chunk.try_into().unwrap());
                 let offset = RUBY_OFFSET_RSTRING_AS_ARY + (i as i32) * 8;
@@ -2244,8 +2249,12 @@ fn gen_array_length(asm: &mut Assembler, array: Opnd) -> lir::Opnd {
     let embedded_len = asm.and(flags, (RARRAY_EMBED_LEN_MASK as u64).into());
     let embedded_len = asm.rshift(embedded_len, (RARRAY_EMBED_LEN_SHIFT as u64).into());
     // cmov between the embedded length and heap length depending on the embed flag
-    asm.test(flags, (RARRAY_EMBED_FLAG as u64).into());
     let heap_len = Opnd::mem(c_long::BITS as u8, array, RUBY_OFFSET_RARRAY_AS_HEAP_LEN);
+    // On LLP64 (Windows), the heap length is a 32-bit C long. Sign-extend it to
+    // match the width of embedded_len. This must happen before the test below
+    // so that nothing comes between the flags it sets and the csel.
+    let heap_len = if c_long::BITS < VALUE_BITS as u32 { asm.load_sext(heap_len) } else { heap_len };
+    asm.test(flags, (RARRAY_EMBED_FLAG as u64).into());
     asm.csel_nz(embedded_len, heap_len)
 }
 
