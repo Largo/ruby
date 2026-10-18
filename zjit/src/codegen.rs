@@ -22,7 +22,7 @@ use crate::state::ZJITState;
 use crate::stats::{CompileError, exit_counter_for_compile_error, exit_counter_for_unhandled_hir_insn, incr_counter, incr_counter_by, send_fallback_counter, send_fallback_counter_for_method_type, send_fallback_counter_for_super_method_type, send_fallback_counter_ptr_for_opcode, send_fallback_counter_for_optimized_method_type};
 use crate::stats::{counter_ptr, with_time_stat, trace_compile_phase, Counter, Counter::{compile_time_ns, exit_compile_error}};
 use crate::{asm::CodeBlock, cruby::*, options::debug, virtualmem::CodePtr};
-use crate::backend::lir::{self, Assembler, C_ARG_OPNDS, C_RET_OPND, CFP, EC, NATIVE_BASE_PTR, Opnd, SP, SideExit, SideExitRecompile, SideExitTarget, StackMap, StackMapEntry, Target, asm_ccall, asm_comment};
+use crate::backend::lir::{self, Assembler, C_ARG_OPNDS, C_RET_OPND, JIT_ARG_OPNDS, MAX_CCALL_ARGS, CFP, EC, NATIVE_BASE_PTR, Opnd, SP, SideExit, SideExitRecompile, SideExitTarget, StackMap, StackMapEntry, Target, asm_ccall, asm_comment};
 use crate::hir::{self, iseq_to_hir, BlockId, Invariant, RangeType, SideExitReason::{self, *}, SpecialBackrefSymbol, SpecialObjectType};
 use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, Const, FieldName, FrameState, Function, Insn, InsnId, Recompile, SendDirectData, SendFallbackReason, qualified_method_name};
 use crate::hir_type::{types, Type};
@@ -953,7 +953,7 @@ fn gen_fixnum_bit_check(asm: &mut Assembler, val: Opnd, index: u8) -> Opnd {
 
 fn gen_invokebuiltin(jit: &JITState, asm: &mut Assembler, function: &Function, state: &FrameState, bf: &rb_builtin_function, leaf: bool, args: Vec<Opnd>) -> lir::Opnd {
     // +2 for ec, self
-    assert!(bf.argc + 2 <= C_ARG_OPNDS.len() as i32,
+    assert!(bf.argc + 2 <= MAX_CCALL_ARGS as i32,
             "gen_invokebuiltin should not be called for builtin function {} with too many arguments: {}",
             unsafe { std::ffi::CStr::from_ptr(bf.name).to_str().unwrap() },
             bf.argc);
@@ -1042,8 +1042,8 @@ fn gen_ccall_with_frame(
     gen_stack_overflow_check(jit, asm, function, state, state.stack_size());
 
     let args_with_recv_len = args.len() + 1;
-    if args_with_recv_len > C_ARG_OPNDS.len() {
-        unimplemented!("Passing C call arguments on the stack");
+    if args_with_recv_len > MAX_CCALL_ARGS {
+        unimplemented!("Passing more than MAX_CCALL_ARGS C call arguments");
     }
     let caller_stack_size = state.stack().len() - args_with_recv_len;
 
@@ -3601,7 +3601,11 @@ fn build_caller_stack_map(jit: &JITState, function: &Function, state: &FrameStat
     Some(StackMap::new(stack_map, jit_frame, caller_state.depth))
 }
 
-#[cfg(target_arch = "x86_64")]
+/// Define a function that JIT code calls with the C calling convention that
+/// the backend emits: System V on x86_64 (pinned so that it doesn't depend on
+/// the Rust default), and the native convention elsewhere, which on Windows
+/// x64 is the Microsoft x64 ABI.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 macro_rules! c_callable {
     ($(#[$outer:meta])*
     $vis:vis fn $f:ident $args:tt $(-> $ret:ty)? $body:block) => {
@@ -3609,7 +3613,7 @@ macro_rules! c_callable {
         $vis extern "sysv64" fn $f $args $(-> $ret)? $body
     };
 }
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", windows)))]
 macro_rules! c_callable {
     ($(#[$outer:meta])*
     $vis:vis fn $f:ident $args:tt $(-> $ret:ty)? $body:block) => {
@@ -3860,15 +3864,15 @@ fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodeP
 
     // If the stubbed ISEQ fails to compile, function_stub_hit exits to the
     // interpreter with this callee frame. Direct JIT-to-JIT calls pass arguments
-    // in C argument registers, so spill the packed argument locals first. The
+    // in JIT argument registers, so spill the packed argument locals first. The
     // fallback path will reshape these around any optional positional gaps.
     let argc = iseq_call.argc.to_usize();
-    assert!(argc < C_ARG_OPNDS.len(), "SendDirect must fit receiver plus arguments in C argument registers");
+    assert!(argc < JIT_ARG_OPNDS.len(), "SendDirect must fit receiver plus arguments in JIT argument registers");
     let local_size = unsafe { get_iseq_body_local_table_size(iseq_call.iseq.get()) }.to_usize();
     for arg_idx in 0..argc {
         asm.store(
             Opnd::mem(64, SP, -local_size_and_idx_to_bp_offset(local_size, arg_idx) * SIZEOF_VALUE_I32),
-            C_ARG_OPNDS[arg_idx + 1],
+            JIT_ARG_OPNDS[arg_idx + 1],
         );
     }
 
@@ -4201,7 +4205,7 @@ impl Assembler {
         let start_iseq_call = iseq_call.clone();
         let end_iseq_call = iseq_call.clone();
 
-        self.ccall_with_pos_markers(
+        self.jit_call_with_pos_markers(
             fptr,
             opnds,
             move |code_ptr, _| {

@@ -6,7 +6,7 @@
 #![allow(clippy::if_same_then_else)]
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
-    backend::lir::C_ARG_OPNDS, cast::IntoUsize, codegen::max_iseq_versions, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
+    backend::lir::{JIT_ARG_OPNDS, MAX_CCALL_ARGS}, cast::IntoUsize, codegen::max_iseq_versions, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, c_long, CStr}, fmt::Display, ptr, slice::Iter,
@@ -2691,8 +2691,8 @@ fn can_direct_send(function: &mut Function, block: BlockId, iseq: *const rb_iseq
     let send_argc = send_positional_argc + kw_total_num as usize;
     let c_argc = 1 + send_argc + block_arg; // +1 for self
 
-    // TODO: Support passing arguments on the stack in C calls
-    if c_argc > C_ARG_OPNDS.len() {
+    // TODO: Support passing arguments on the stack in JIT-to-JIT calls
+    if c_argc > JIT_ARG_OPNDS.len() {
         function.set_dynamic_send_reason(send_insn, TooManyArgsForLir);
         return false;
     }
@@ -2915,9 +2915,9 @@ fn block_call_inlinable_iseq(iseq: IseqPtr, argc: usize) -> Result<(), SendFallb
         return Err(InvokeBlockNotSpecialized);
     }
     // The JIT-to-JIT call in gen_invoke_block_iseq_direct passes captured self plus
-    // each argument in C argument registers.
-    // TODO: Support passing arguments on the stack in C calls
-    if 1 + argc > C_ARG_OPNDS.len() {
+    // each argument in JIT argument registers.
+    // TODO: Support passing arguments on the stack in JIT-to-JIT calls
+    if 1 + argc > JIT_ARG_OPNDS.len() {
         return Err(TooManyArgsForLir);
     }
     if crate::codegen::block_iseq_may_throw(iseq) {
@@ -4656,9 +4656,9 @@ impl Function {
                                             return Err(());
                                         }
 
-                                        // TODO: Support passing arguments on the stack in C calls
+                                        // TODO: Support more C call arguments
                                         // +1 for self
-                                        if (argc as usize)+1 > C_ARG_OPNDS.len() {
+                                        if (argc as usize)+1 > MAX_CCALL_ARGS {
                                             fun.set_dynamic_send_reason(send_insn_id, TooManyArgsForLir);
                                             return Err(());
                                         }
@@ -5016,9 +5016,9 @@ impl Function {
                                         self.set_dynamic_send_reason(insn_id, ArgcParamMismatch);
                                         continue;
                                     }
-                                    // TODO: Support passing arguments on the stack in C calls
+                                    // TODO: Support more C call arguments
                                     // +1 for self
-                                    if args.len()+1 > C_ARG_OPNDS.len() {
+                                    if args.len()+1 > MAX_CCALL_ARGS {
                                         self.push_insn_id(block, insn_id);
                                         self.set_dynamic_send_reason(insn_id, TooManyArgsForLir);
                                         continue;
@@ -9892,9 +9892,9 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_invokebuiltin => {
                     let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
-                    // TODO: Support passing arguments on the stack in C calls
+                    // TODO: Support more C call arguments
                     // +2 for ec, self
-                    if (unsafe { (*bf).argc } + 2) as usize > C_ARG_OPNDS.len() {
+                    if (unsafe { (*bf).argc } + 2) as usize > MAX_CCALL_ARGS {
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyArgsForLir), recompile: None });
                         break; // End the block
                     }
@@ -9926,10 +9926,10 @@ fn add_iseq_to_hir(
                 YARVINSN_opt_invokebuiltin_delegate |
                 YARVINSN_opt_invokebuiltin_delegate_leave => {
                     let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
-                    // TODO: Support passing arguments on the stack in C calls
+                    // TODO: Support more C call arguments
                     // +2 for ec, self
                     let argc = unsafe { (*bf).argc } as usize;
-                    if argc + 2 > C_ARG_OPNDS.len() {
+                    if argc + 2 > MAX_CCALL_ARGS {
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyArgsForLir), recompile: None });
                         break; // End the block
                     }

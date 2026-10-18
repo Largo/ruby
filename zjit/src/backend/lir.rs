@@ -252,9 +252,15 @@ pub use crate::backend::current::{
     EC, CFP, SP,
     NATIVE_BASE_PTR,
     C_ARG_OPNDS, C_RET_OPND,
+    JIT_ARG_OPNDS,
+    JIT_PRESERVED_REGS,
 };
 
-pub static JIT_PRESERVED_REGS: &[Opnd] = &[CFP, SP, EC];
+/// The maximum number of arguments of a C call. Arguments that don't fit in
+/// [C_ARG_OPNDS] (Windows x64 has only four argument registers) are passed on
+/// the native stack. See [Assembler::handle_caller_saved_regs].
+pub const MAX_CCALL_ARGS: usize = 6;
+const _: () = assert!(C_ARG_OPNDS.len() <= MAX_CCALL_ARGS);
 
 // Memory operand base
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Ord, PartialOrd)]
@@ -722,6 +728,9 @@ pub struct CCallData {
     /// that are split from this CCall during register assignment.
     pub end_marker: Option<PosMarkerFn>,
     pub out: Opnd,
+    /// True for a JIT-to-JIT call, which passes arguments in [JIT_ARG_OPNDS]
+    /// instead of the C argument registers.
+    pub jit_call: bool,
 }
 
 /// Cold fields of `Insn::PatchPoint`, boxed to keep `Insn` small. `target` is
@@ -2370,7 +2379,7 @@ impl Assembler
             // be unreachable because can_direct_send() refuses to call them.
             // Keep compiling the function body, but make the unsupported entry
             // abort if control ever reaches it. TODO: Remove this (Shopify/ruby#916)
-            if params.len() > C_ARG_OPNDS.len() {
+            if params.len() > JIT_ARG_OPNDS.len() {
                 let insert_pos = self.basic_blocks[block_id.0].insns.iter()
                     .position(|insn| matches!(insn, Insn::FrameSetup { .. }))
                     .or_else(|| self.basic_blocks[block_id.0].insns.iter().position(|insn| matches!(insn, Insn::Label(_))).map(|idx| idx + 1))
@@ -2384,7 +2393,7 @@ impl Assembler
             // so the parcopy algorithm can detect physical register conflicts.
             let reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = params.iter().enumerate()
                 .map(|(i, param)| parcopy::RegisterCopy::<Opnd> {
-                    source: C_ARG_OPNDS[i],
+                    source: JIT_ARG_OPNDS[i],
                     destination: Self::rewritten_opnd(*param, assignments),
                 })
                 .filter(|copy| copy.source != copy.destination)
@@ -2440,10 +2449,12 @@ impl Assembler
         &mut self,
         intervals: &[Interval],
         assignments: &[Option<Allocation>],
-        regs: &[Reg],
+        c_arg_regs: &[Reg],
+        jit_arg_regs: &[Reg],
     ) {
         use crate::backend::parcopy;
-        use crate::backend::current::{C_RET_OPND, SCRATCH_REG, ALLOC_REGS};
+        use crate::backend::current::{C_RET_OPND, SCRATCH_REG, ALLOC_REGS, NATIVE_STACK_PTR};
+        use crate::cruby::SIZEOF_VALUE;
 
         for block_id in self.block_order() {
             let block = &mut self.basic_blocks[block_id.0];
@@ -2455,7 +2466,8 @@ impl Assembler
 
             for (insn, insn_id) in old_insns.into_iter().zip(old_ids.into_iter()) {
                 if let Insn::CCall { data } = insn {
-                    let CCallData { opnds, stack_map, out, start_marker, end_marker, fptr } = *data;
+                    let CCallData { opnds, stack_map, out, start_marker, end_marker, fptr, jit_call } = *data;
+                    let regs = if jit_call { jit_arg_regs } else { c_arg_regs };
                     let insn_number = insn_id.map(|id| id.0).unwrap_or(0);
                     // Do we have a case where a ccall is emitted, but nobody
                     // uses the result?
@@ -2555,7 +2567,35 @@ impl Assembler
 
                     // Extract arguments from CCall, clear opnds
 
-                    assert!(opnds.len() <= regs.len());
+                    // Arguments that don't fit in registers (only on Windows x64,
+                    // which has four C argument registers) are pushed on the
+                    // native stack, right above the shadow space that the CCall
+                    // emission reserves. Push them before the register moves
+                    // so that the sources are still intact, in reverse order,
+                    // and pad to an even count to keep the call 16-byte aligned.
+                    let num_reg_args = opnds.len().min(regs.len());
+                    let stack_args = &opnds[num_reg_args..];
+                    let num_stack_slots = stack_args.len().next_multiple_of(2);
+                    if !stack_args.is_empty() {
+                        assert!(!jit_call, "JIT-to-JIT calls must pass all arguments in registers");
+                        assert!(opnds.len() <= MAX_CCALL_ARGS);
+                        assert!(cfg!(target_arch = "x86_64"), "only x86_64 needs stack arguments");
+                        if stack_args.len() % 2 == 1 {
+                            new_insns.push(Insn::CPush(Opnd::Reg(SCRATCH_REG)));
+                            new_ids.push(None);
+                        }
+                        for arg in stack_args.iter().rev() {
+                            let src = Self::rewritten_opnd(*arg, assignments);
+                            new_insns.push(match src {
+                                Opnd::Value(_) => Insn::LoadInto { dest: Opnd::Reg(SCRATCH_REG), opnd: src },
+                                _ => Insn::Mov { dest: Opnd::Reg(SCRATCH_REG), src },
+                            });
+                            new_ids.push(None);
+                            new_insns.push(Insn::CPush(Opnd::Reg(SCRATCH_REG)));
+                            new_ids.push(None);
+                        }
+                    }
+                    let opnds = &opnds[..num_reg_args];
 
                     // Sequentialize argument moves: each arg goes to regs[i]
                     let reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = opnds
@@ -2598,6 +2638,7 @@ impl Assembler
                             start_marker: None,
                             end_marker: None,
                             fptr,
+                            jit_call,
                         }),
                     });
                     new_ids.push(insn_id);
@@ -2605,6 +2646,13 @@ impl Assembler
                     // Emit end_marker PosMarker after the CCall
                     if let Some(marker) = end_marker {
                         new_insns.push(Insn::PosMarker(marker));
+                        new_ids.push(None);
+                    }
+
+                    // Drop the stack arguments
+                    if num_stack_slots > 0 {
+                        let size = (num_stack_slots * SIZEOF_VALUE) as u64;
+                        new_insns.push(Insn::Add { left: NATIVE_STACK_PTR, right: Opnd::UImm(size), out: NATIVE_STACK_PTR });
                         new_ids.push(None);
                     }
 
@@ -3725,7 +3773,7 @@ impl Assembler {
         let out = self.new_vreg(Opnd::match_num_bits(&opnds));
         let fptr = Opnd::const_ptr(fptr);
         let stack_map = self.stack_map.take();
-        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds, stack_map, fptr, start_marker: None, end_marker: None, out }) });
+        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds, stack_map, fptr, start_marker: None, end_marker: None, out, jit_call: false }) });
         self.clear_stack_canary(canary_opnd);
         out
     }
@@ -3735,7 +3783,7 @@ impl Assembler {
     pub fn ccall_into(&mut self, out: Opnd, fptr: *const u8, opnds: Vec<Opnd>) {
         let fptr = Opnd::const_ptr(fptr);
         let stack_map = self.stack_map.take();
-        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds, stack_map, fptr, start_marker: None, end_marker: None, out }) });
+        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds, stack_map, fptr, start_marker: None, end_marker: None, out, jit_call: false }) });
     }
 
     /// Call a C function stored in a register
@@ -3743,13 +3791,14 @@ impl Assembler {
         assert!(matches!(fptr, Opnd::Reg(_)), "ccall_reg must be called with Opnd::Reg: {fptr:?}");
         let out = self.new_vreg(num_bits);
         let stack_map = self.stack_map.take();
-        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds: vec![], stack_map, fptr, start_marker: None, end_marker: None, out }) });
+        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds: vec![], stack_map, fptr, start_marker: None, end_marker: None, out, jit_call: false }) });
         out
     }
 
-    /// Call a C function with PosMarkers. This is used for recording the start and end
-    /// addresses of the C call and rewriting it with a different function address later.
-    pub fn ccall_with_pos_markers(
+    /// Make a JIT-to-JIT call with PosMarkers. This is used for recording the start and end
+    /// addresses of the call and rewriting it with a different function address later.
+    /// The arguments are passed in [JIT_ARG_OPNDS].
+    pub fn jit_call_with_pos_markers(
         &mut self,
         fptr: *const u8,
         opnds: Vec<Opnd>,
@@ -3766,6 +3815,7 @@ impl Assembler {
                 start_marker: Some(Rc::new(start_marker)),
                 end_marker: Some(Rc::new(end_marker)),
                 out,
+                jit_call: true,
             }),
         });
         out
@@ -4977,6 +5027,7 @@ mod tests {
                 start_marker: None,
                 end_marker: None,
                 out: v3,
+                jit_call: false,
             }),
         });
 
@@ -5010,7 +5061,7 @@ mod tests {
             "v1 should be in a register");
 
         // Run the pipeline: handle_caller_saved_regs then resolve_ssa
-        asm.handle_caller_saved_regs(&intervals, &assignments, regs);
+        asm.handle_caller_saved_regs(&intervals, &assignments, regs, regs);
         asm.resolve_ssa(&intervals, &assignments);
 
         let insns = &asm.basic_blocks[b1.0].insns;

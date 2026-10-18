@@ -23,7 +23,8 @@ pub const CFP: Opnd = Opnd::Reg(R13_REG);
 pub const EC: Opnd = Opnd::Reg(R12_REG);
 pub const SP: Opnd = Opnd::Reg(RBX_REG);
 
-// C argument registers on this platform
+// C argument registers on this platform (System V AMD64 ABI)
+#[cfg(not(windows))]
 pub const C_ARG_OPNDS: [Opnd; 6] = [
     Opnd::Reg(RDI_REG),
     Opnd::Reg(RSI_REG),
@@ -32,7 +33,47 @@ pub const C_ARG_OPNDS: [Opnd; 6] = [
     Opnd::Reg(R8_REG),
     Opnd::Reg(R9_REG)
 ];
+#[cfg(not(windows))]
 pub const C_ARG_REGREGS: [Reg; 6] = [RDI_REG, RSI_REG, RDX_REG, RCX_REG, R8_REG, R9_REG];
+
+// C argument registers on Windows (Microsoft x64 ABI). Only the first four
+// arguments are passed in registers. The caller also reserves 32 bytes of
+// shadow space above the return address, and further arguments go on the
+// native stack above it. See handle_caller_saved_regs() and the CCall emission.
+#[cfg(windows)]
+pub const C_ARG_OPNDS: [Opnd; 4] = [
+    Opnd::Reg(RCX_REG),
+    Opnd::Reg(RDX_REG),
+    Opnd::Reg(R8_REG),
+    Opnd::Reg(R9_REG),
+];
+#[cfg(windows)]
+pub const C_ARG_REGREGS: [Reg; 4] = [RCX_REG, RDX_REG, R8_REG, R9_REG];
+
+/// Argument registers for JIT-to-JIT calls. This calling convention is internal
+/// to ZJIT. It matches the C calling convention on System V, and extends the
+/// four Windows C argument registers with RSI and RDI so that JIT-to-JIT calls
+/// take as many register arguments as on other platforms.
+#[cfg(not(windows))]
+pub const JIT_ARG_OPNDS: [Opnd; 6] = C_ARG_OPNDS;
+#[cfg(not(windows))]
+pub const JIT_ARG_REGREGS: [Reg; 6] = C_ARG_REGREGS;
+#[cfg(windows)]
+pub const JIT_ARG_OPNDS: [Opnd; 6] = [
+    Opnd::Reg(RCX_REG),
+    Opnd::Reg(RDX_REG),
+    Opnd::Reg(R8_REG),
+    Opnd::Reg(R9_REG),
+    Opnd::Reg(RSI_REG),
+    Opnd::Reg(RDI_REG),
+];
+#[cfg(windows)]
+pub const JIT_ARG_REGREGS: [Reg; 6] = [RCX_REG, RDX_REG, R8_REG, R9_REG, RSI_REG, RDI_REG];
+
+/// Size of the register parameter area that the Microsoft x64 ABI requires
+/// the caller to reserve right above the return address of every call.
+#[cfg(windows)]
+const WIN64_SHADOW_SPACE: i64 = 32;
 
 // C return value register on this platform
 pub const C_RET_REG: Reg = RAX_REG;
@@ -92,6 +133,7 @@ impl From<&Opnd> for X86Opnd {
 /// List of registers that can be used for register allocation.
 /// This has the same number of registers for x86_64 and arm64.
 /// SCRATCH0_OPND is excluded.
+#[cfg(not(windows))]
 pub const ALLOC_REGS: &[Reg] = &[
     RDI_REG,
     RSI_REG,
@@ -101,6 +143,26 @@ pub const ALLOC_REGS: &[Reg] = &[
     R9_REG,
     RAX_REG,
 ];
+/// On Windows, RSI and RDI are callee-saved. They're still allocatable: the
+/// register allocator treats every allocatable register as caller-saved anyway,
+/// and the entry trampoline preserves them for the C caller (JIT_PRESERVED_REGS).
+#[cfg(windows)]
+pub const ALLOC_REGS: &[Reg] = &[
+    RCX_REG,
+    RDX_REG,
+    R8_REG,
+    R9_REG,
+    RSI_REG,
+    RDI_REG,
+    RAX_REG,
+];
+
+/// Registers that the JIT entry trampoline preserves for its C caller
+#[cfg(not(windows))]
+pub static JIT_PRESERVED_REGS: &[Opnd] = &[CFP, SP, EC];
+/// Windows additionally treats RSI and RDI as callee-saved
+#[cfg(windows)]
+pub static JIT_PRESERVED_REGS: &[Opnd] = &[CFP, SP, EC, Opnd::Reg(RSI_REG), Opnd::Reg(RDI_REG)];
 
 /// Special scratch register for intermediate processing. It should be used only by
 /// [`Assembler::x86_scratch_split`] or [`Assembler::new_with_scratch_reg`].
@@ -132,8 +194,15 @@ impl Assembler {
     }
 
     /// Get a list of all of the caller-save registers
+    #[cfg(not(windows))]
     pub fn get_caller_save_regs() -> Vec<Reg> {
         vec![RAX_REG, RCX_REG, RDX_REG, RSI_REG, RDI_REG, R8_REG, R9_REG, R10_REG, R11_REG]
+    }
+
+    /// Get a list of all of the caller-save registers (RSI/RDI are callee-saved on Windows)
+    #[cfg(windows)]
+    pub fn get_caller_save_regs() -> Vec<Reg> {
+        vec![RAX_REG, RCX_REG, RDX_REG, R8_REG, R9_REG, R10_REG, R11_REG]
     }
 
     /// How many bytes a call and a bare bones [Self::frame_setup] would change native SP
@@ -299,7 +368,7 @@ impl Assembler {
                     asm.push_insn(insn);
                 },
                 Insn::CCall { data } => {
-                    assert!(data.opnds.len() <= C_ARG_OPNDS.len());
+                    assert!(data.opnds.len() <= MAX_CCALL_ARGS);
                     // CCall argument setup is handled by handle_caller_saved_regs.
                     asm.push_insn(insn);
                 },
@@ -554,6 +623,7 @@ impl Assembler {
                 }
                 // For compile_exits, support splitting simple C arguments here
                 Insn::CCall { data } if !data.opnds.is_empty() => {
+                    assert!(data.opnds.len() <= C_ARG_OPNDS.len(), "compile_exits CCalls must pass arguments in registers");
                     for (i, opnd) in data.opnds.iter().enumerate() {
                         asm.load_into(C_ARG_OPNDS[i], *opnd);
                     }
@@ -931,6 +1001,11 @@ impl Assembler {
 
                 // C function call
                 Insn::CCall { data, .. } => {
+                    // Windows x64: reserve the shadow space right above the
+                    // return address. Stack arguments, if any, have been
+                    // pushed right above it by handle_caller_saved_regs().
+                    #[cfg(windows)]
+                    sub(cb, RSP, imm_opnd(WIN64_SHADOW_SPACE));
                     let fptr = &data.fptr;
                     match fptr {
                         Opnd::UImm(fptr) => {
@@ -941,6 +1016,8 @@ impl Assembler {
                         }
                         _ => unreachable!("unsupported ccall fptr: {fptr:?}")
                     }
+                    #[cfg(windows)]
+                    add(cb, RSP, imm_opnd(WIN64_SHADOW_SPACE));
                 },
 
                 Insn::CRet(opnd) => {
@@ -1205,7 +1282,7 @@ impl Assembler {
             });
 
             trace_compile_phase("resolve_ssa", || {
-                asm.handle_caller_saved_regs(&intervals, &assignments, &C_ARG_REGREGS);
+                asm.handle_caller_saved_regs(&intervals, &assignments, &C_ARG_REGREGS, &JIT_ARG_REGREGS);
                 asm.resolve_ssa(&intervals, &assignments);
             });
 

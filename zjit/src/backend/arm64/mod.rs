@@ -31,6 +31,13 @@ pub const C_ARG_OPNDS: [Opnd; 6] = [
     Opnd::Reg(X5_REG)
 ];
 
+/// Argument registers for JIT-to-JIT calls, the same as for C calls on arm64
+pub const JIT_ARG_OPNDS: [Opnd; 6] = C_ARG_OPNDS;
+pub const JIT_ARG_REGREGS: [Reg; 6] = C_ARG_REGREGS;
+
+/// Registers that the JIT entry trampoline preserves for its C caller
+pub static JIT_PRESERVED_REGS: &[Opnd] = &[CFP, SP, EC];
+
 // Make sure we're using the same c args everywhere
 const _: () = ::core::assert!(C_ARG_OPNDS.len() == C_ARG_REGS.len());
 const _: () = ::core::assert!(C_ARG_OPNDS.len() == C_ARG_REGREGS.len());
@@ -1671,7 +1678,7 @@ impl Assembler {
             });
 
             trace_compile_phase("resolve_ssa", || {
-                asm.handle_caller_saved_regs(&intervals, &assignments, &C_ARG_REGREGS);
+                asm.handle_caller_saved_regs(&intervals, &assignments, &C_ARG_REGREGS, &JIT_ARG_REGREGS);
                 asm.resolve_ssa(&intervals, &assignments);
             });
 
