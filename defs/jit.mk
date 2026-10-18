@@ -65,6 +65,7 @@ $(JIT_RLIB): $(top_srcdir)/jit/src/lib.rs target/.rustc-version
 endif # ifneq ($(JIT_CARGO_SUPPORT),no)
 
 RUST_LIB_SYMBOLS = $(RUST_LIB:.a=).symbols
+ifneq ($(RUST_LIBOBJ),$(RUST_LIB)) # mingw links the archive as is
 $(RUST_LIBOBJ): $(RUST_LIB)
 	$(ECHO) 'partial linking $(RUST_LIB) into $@'
 ifneq ($(findstring darwin,$(target_os)),)
@@ -72,6 +73,7 @@ ifneq ($(findstring darwin,$(target_os)),)
 else
 	$(Q) $(LD) -r -o $@ --whole-archive $(RUST_LIB)
 	-$(Q) $(OBJCOPY) --wildcard --keep-global-symbol='$(SYMBOL_PREFIX)rb_*' $(@)
+endif
 endif
 
 rust-libobj: $(RUST_LIBOBJ)

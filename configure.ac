@@ -3885,7 +3885,7 @@ AS_IF([test "$RUSTC" != "no"],
     AC_MSG_CHECKING([whether ${RUSTC} works for YJIT])
     AS_CASE(["$target_cpu"],
         [arm64|aarch64], [JIT_TARGET_ARCH=aarch64],
-        [x86_64], [JIT_TARGET_ARCH=x86_64],
+        [x86_64|x64], [JIT_TARGET_ARCH=x86_64],
     )
     dnl Fails in case rustc target doesn't match ruby target.
     dnl Can happen on Rosetta, for example.
@@ -3958,9 +3958,6 @@ YJIT_LIBS=
 JIT_CARGO_SUPPORT=no
 AS_CASE(["${YJIT_SUPPORT}"],
 [yes|dev|stats|dev_nodebug], [
-    AS_CASE(["$target_os"], [mingw*], [
-        AC_MSG_ERROR([YJIT is not supported on mingw. Use win32\configure.bat --enable-yjit on mswin instead])
-    ])
     AS_IF([test x"$RUSTC" = "xno"],
         AC_MSG_ERROR([rustc is required. Installation instructions available at https://www.rust-lang.org/tools/install])
     )
@@ -4090,6 +4087,11 @@ AS_IF([test -n "$RUST_LIB"], [
     # absolute path to stop the "target" dir in src dir from interfering through VPATH
     RUST_LIB='$(TOP_BUILD_DIR)'/"${RUST_LIB}"
 ])
+dnl PE has no `ld -r` for the Rust std's TLS, so mingw links the archive itself, as mswin does
+AS_CASE(["$target_os"], [mingw*], [
+    AS_IF([test -n "$RUST_LIB"], [LIBS="$LIBS -lntdll -luserenv -lbcrypt -lsynchronization"])
+    RUST_LIBOBJ='$(RUST_LIB)'
+], [RUST_LIBOBJ='$(RUST_LIB:.a=.$(OBJEXT))'])
 
 dnl These variables end up in ::RbConfig::CONFIG
 AC_SUBST(RUSTC)dnl Rust compiler command
@@ -4105,6 +4107,7 @@ AC_SUBST(X_ZJIT_LIBS, [$ZJIT_LIBS])dnl path to the .a library of ZJIT
 AC_SUBST(X_ZJIT_OBJ, [$ZJIT_OBJ])dnl for optionally building the C parts of ZJIT
 AC_SUBST(X_JIT_OBJ, [$JIT_OBJ])dnl for optionally building C glue code for Rust FFI
 AC_SUBST(X_RUST_LIB, [$RUST_LIB])dnl path to the rust .a library that contains either or both JITs
+AC_SUBST(X_RUST_LIBOBJ, [$RUST_LIBOBJ])dnl what of the rust library goes into the ruby library
 AC_SUBST(X_RLIB_DIR, [$RLIB_DIR])dnl subpath of build directory for .rlib files
 AC_SUBST(JIT_CARGO_SUPPORT)dnl "no" or the cargo profile of the rust code
 }
