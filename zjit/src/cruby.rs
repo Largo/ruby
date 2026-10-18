@@ -1262,6 +1262,21 @@ pub mod test_utils {
             // <https://github.com/Shopify/zjit/pull/37>, though
             let mut var: VALUE = Qnil;
             ruby_init_stack(&mut var as *mut VALUE as *mut _);
+
+            // On Windows, main() calls ruby_sysinit() before anything else to
+            // set up the win32 layer (rb_w32_sysinit()), without which
+            // ruby_init() crashes.
+            #[cfg(windows)]
+            {
+                unsafe extern "C" {
+                    fn ruby_sysinit(argc: *mut c_int, argv: *mut *mut *mut c_char);
+                }
+                let mut argc: c_int = 1;
+                let mut arg0 = [c"ruby".as_ptr().cast_mut(), std::ptr::null_mut()];
+                let mut argv = arg0.as_mut_ptr();
+                ruby_sysinit(&mut argc, &mut argv);
+            }
+
             rb_zjit_prepare_options(); // enable `#with_jit` on builtins
             ruby_init();
 

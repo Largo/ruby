@@ -4875,7 +4875,7 @@ mod tests {
         let label = asm.new_label("bb0");
         asm.write_label(label);
 
-        for _ in 0..=C_ARG_OPNDS.len() {
+        for _ in 0..=JIT_ARG_OPNDS.len() {
             let param = asm.new_vreg(64);
             asm.basic_blocks[block.0].add_parameter(param);
         }
