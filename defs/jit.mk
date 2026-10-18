@@ -104,7 +104,7 @@ $(RUST_LIBOBJ): $(RUST_LIB) $(MISSING)
 	$(Q) nm -g --defined-only $@ 2>/dev/null | awk 'NF==3 {print $$3}' | sort -u > $@.rust.syms
 	$(Q) comm -12 $@.miss.syms $@.rust.syms > $@.collide.syms
 	$(Q) if [ -s $@.collide.syms ]; then \
-	        $(ECHO) "localizing collisions:" `tr '\n' ' ' < $@.collide.syms`; \
+	        echo "localizing collisions:" `tr '\n' ' ' < $@.collide.syms`; \
 	        objcopy --localize-symbols=$@.collide.syms $@; \
 	     fi
 else
