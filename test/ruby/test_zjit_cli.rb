@@ -305,6 +305,7 @@ class TestZJITCLI < Test::Unit::TestCase
 
   def test_exit_tracing
     # Smoke test: --zjit-trace-exits writes a Fuchsia trace (.fxt) file to /tmp
+    # (%TMP% on Windows, where ZJIT uses Rust's std::env::temp_dir())
     assert_compiles('true', <<~RUBY, extra_args: ['--zjit-trace-exits'])
       def test(object) = object.itself
 
@@ -315,7 +316,8 @@ class TestZJITCLI < Test::Unit::TestCase
       def array.itself = :not_itself
       test(array)
 
-      fxt_files = Dir.glob("/tmp/perfetto-\#{Process.pid}.fxt")
+      tmp = /mswin|mingw/ =~ RUBY_PLATFORM ? (ENV["TMP"] || ENV["TEMP"]).tr("\\\\", "/") : "/tmp"
+      fxt_files = Dir.glob("\#{tmp}/perfetto-\#{Process.pid}.fxt")
       result = fxt_files.length == 1 && !File.empty?(fxt_files.first)
       File.unlink(*fxt_files)
       result
@@ -395,7 +397,13 @@ class TestZJITCLI < Test::Unit::TestCase
            "insns: RubyVM::InstructionSequence.of(method(#{disasm_method.inspect})).to_a"
         end}
       }
-      IO.open(#{pipe_fd}).write(Marshal.dump(result))
+      # Windows spawn can't pass fd 3 to the child, so the parent may hand
+      # us a file to write the result to instead. See eval_with_jit.
+      if (result_file = ENV["ZJIT_TEST_RESULT_FILE"])
+        File.binwrite(result_file, Marshal.dump(result))
+      else
+        IO.open(#{pipe_fd}).write(Marshal.dump(result))
+      end
     RUBY
 
     out, err, status, result = eval_with_jit(script, pipe_fd:, **opts)
@@ -457,6 +465,18 @@ class TestZJITCLI < Test::Unit::TestCase
       end
     end
     args << "-e" << script_shell_encode(script)
+
+    # Windows spawn rejects fd >= 3 as a redirect key (CreateProcess only
+    # wires up fds 0/1/2), so the child writes its result to a temp file whose
+    # path we pass through the environment instead of to a pipe on pipe_fd.
+    if pipe_fd && /mswin|mingw/ =~ RUBY_PLATFORM
+      result_file = Tempfile.new("zjit_test_result")
+      result_file.close
+      env = { "ZJIT_TEST_RESULT_FILE" => result_file.path }
+      result = EnvUtil.invoke_ruby([env, *args], '', true, true, rubybin: RbConfig.ruby, timeout: timeout)
+      return result << File.binread(result_file.path)
+    end
+
     ios = {}
     if pipe_fd
       pipe_r, pipe_w = IO.pipe
@@ -482,6 +502,7 @@ class TestZJITCLI < Test::Unit::TestCase
     pipe_r&.close
     pipe_w&.close
     jitlist&.unlink
+    result_file&.unlink
   end
 
   def assert_success(out, err, status)
