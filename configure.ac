@@ -3961,6 +3961,22 @@ AS_CASE(["${YJIT_SUPPORT}"],
     AS_IF([test x"$RUSTC" = "xno"],
         AC_MSG_ERROR([rustc is required. Installation instructions available at https://www.rust-lang.org/tools/install])
     )
+    AS_CASE(["$target_os"], [mingw*], [
+        dnl No --target is passed, so rustc must default to a windows-gnu target
+        dnl (x86_64-pc-windows-gnu, or -gnullvm on CLANG64).  rustup's default
+        dnl x86_64-pc-windows-msvc rustc on PATH writes yjit.lib instead of
+        dnl libyjit.a, and the link would fail late with a missing file.
+        AC_MSG_CHECKING([whether ${RUSTC} targets windows-gnu])
+        rb_rustc_cfg=`$RUSTC --print cfg 2>/dev/null`
+        AS_IF([echo "$rb_rustc_cfg" | grep 'target_os="windows"' >/dev/null &&
+               echo "$rb_rustc_cfg" | grep 'target_env="gnu"' >/dev/null], [
+            AC_MSG_RESULT(yes)
+        ], [
+            AC_MSG_RESULT(no)
+            rb_rustc_host=`$RUSTC -vV 2>/dev/null | sed -n 's/^host: //p'`
+            AC_MSG_ERROR([${RUSTC} targets ${rb_rustc_host:-an unknown host}, not windows-gnu; install the MSYS2 rust package (pacman -S ${MINGW_PACKAGE_PREFIX:-mingw-w64-ucrt-x86_64}-rust) and put it first on PATH, or set RUSTC])
+        ])
+    ])
 
     AS_CASE(["${YJIT_SUPPORT}"],
     [yes], [
