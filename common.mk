@@ -136,6 +136,13 @@ PRISM_OBJS = $(LIBPRISM_OBJS) $(EXTPRISM_OBJS)
 # sources before the generated headers exist.
 $(LIBPRISM_OBJS): $(srcdir)/prism/ast.h $(srcdir)/prism/internal/diagnostic.h
 
+# $(RUST_LIBOBJ) comes after $(MISSING) on purpose.  On mingw it is the
+# Rust archive itself, so the linker takes missing/lgamma_r.o before the
+# lgamma_r in the bundled compiler_builtins (the only collision), and Ruby's
+# C objects take ___chkstk_ms and __popcountdi2 from compiler_builtins instead
+# of libgcc (ABI-identical; mswin does the same).  Elsewhere it is empty
+# (mswin) or a partially linked object with only rb_* left global, and the
+# order does not matter.
 COMMONOBJS    = \
 		array.$(OBJEXT) \
 		ast.$(OBJEXT) \
