@@ -32,7 +32,7 @@ jobs:
   make:
     runs-on: windows-${{ matrix.os }}
 
-    name: ${{ github.workflow }} (${{ matrix.msystem }})
+    name: ${{ github.workflow }} (${{ matrix.msystem }}${{ matrix.yjit && ' YJIT' || '' }})
 
     env:
       MSYSTEM: ${{ matrix.msystem }}
@@ -70,6 +70,12 @@ jobs:
             os: 2022
             test_task: 'check'
             test-all-opts: '--name=!/TestObjSpace#test_reachable_objects_during_iteration/'
+          # Same runtime with YJIT built and enabled for every test, as the mswin YJIT job does.
+          - msystem: 'UCRT64'
+            os: 2022
+            test_task: 'check'
+            yjit: true
+            test-all-opts: '--name=!/TestObjSpace#test_reachable_objects_during_iteration/'
           - msystem: 'CLANGARM64'
             os: 11-arm
             test_task: 'check'
@@ -99,6 +105,7 @@ jobs:
             ${{ env.MINGW_PACKAGE_PREFIX }}-openssl
             ${{ env.MINGW_PACKAGE_PREFIX }}-libyaml
             ${{ env.MINGW_PACKAGE_PREFIX }}-libffi
+            ${{ matrix.yjit && format('{0}-rust', env.MINGW_PACKAGE_PREFIX) || '' }}
 
       - name: Set up env
         id: setup-env
@@ -183,20 +190,56 @@ jobs:
           # Set fetch-depth: 10 so that Launchable can receive commits information.
           fetch-depth: 10
 
+      # The runner also has rustup's x86_64-pc-windows-msvc rustc on PATH.
+      - name: rustc version
+        run: |
+          rustc -vV && rustc -vV | grep -qx 'host: x86_64-pc-windows-gnu'
+        shell: sh
+        if: ${{ matrix.yjit }}
+
       - name: configure
         run: >
           ../src/configure --disable-install-doc --prefix=/.
           --build=$CHOST --host=$CHOST --target=$CHOST
+          ${{ matrix.yjit && '--enable-yjit' || '' }}
         shell: sh
         env:
           CHOST: ${{ env.MSYS2_ARCH }}-w64-mingw32
 
       - name: make all
-        timeout-minutes: 30
+        timeout-minutes: ${{ matrix.yjit && 40 || 30 }}
         run: make -j4
 
       - name: make install
         run: make DESTDIR=../install install-nodoc
+
+      - name: Set ENV for YJIT
+        shell: pwsh             # under cmd, "1>>" parses as a redirection
+        run: |
+          "RUBY_YJIT_ENABLE=1" >> $Env:GITHUB_ENV
+        if: ${{ matrix.yjit }}
+
+      - name: Check YJIT enabled
+        run: |
+          ./miniruby.exe -v | grep -F '+YJIT'
+          ./ruby.exe -v | grep -F '+YJIT'
+        shell: sh
+        if: ${{ matrix.yjit }}
+
+      # The cfg(windows) backend unit tests, which no other job compiles.
+      # A plain `cargo test` does not link on windows-gnu; link the tests
+      # against the import library of the Ruby DLL instead.
+      - name: cargo test
+        run: |
+          so=$(../install/bin/ruby.exe -e 'print RbConfig::CONFIG["RUBY_SO_NAME"]')
+          PATH="$PWD:$PATH" RUSTFLAGS="-L native=$(cygpath -m "$PWD") -l dylib=$so" \
+            cargo test --manifest-path ../src/yjit/Cargo.toml
+        shell: sh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/yjit-cargo
+          RUST_BACKTRACE: 1
+        timeout-minutes: 20
+        if: ${{ matrix.yjit }}
 
       - name: Set up Launchable
         uses: ./.github/actions/launchable/setup
@@ -206,12 +249,13 @@ jobs:
           builddir: build
           srcdir: src
           test-tasks: '["test", "test-all", "test-spec"]'
+          is-yjit: ${{ matrix.yjit || false }}
         continue-on-error: true
         timeout-minutes: 3
 
       - name: test
         timeout-minutes: 30
-        run: make test test-tool
+        run: make test test-tool ${{ matrix.yjit && 'RUN_OPTS=--yjit-call-threshold=1' || '' }}
         env:
           GNUMAKEFLAGS: ''
           RUBY_TESTOPTS: '-v --tty=no'
@@ -220,7 +264,7 @@ jobs:
       - name: test-all
         timeout-minutes: 45
         run: |
-          make ${{ StartsWith(matrix.test_task, 'test/') && matrix.test_task || 'test-all' }}
+          make ${{ StartsWith(matrix.test_task, 'test/') && matrix.test_task || 'test-all' }} ${{ matrix.yjit && 'RUN_OPTS=--yjit-call-threshold=1' || '' }}
         env:
           RUBY_TESTOPTS: >-
             --retry --job-status=normal --show-skip --timeout-scale=1.5 -j4
@@ -230,14 +274,14 @@ jobs:
         if: ${{ matrix.test_task == 'check' || matrix.test_task == 'test-all' || StartsWith(matrix.test_task, 'test/') }}
 
       - name: test-spec
-        timeout-minutes: 10
+        timeout-minutes: ${{ matrix.yjit && 20 || 10 }}
         run: |
-          make ${{ StartsWith(matrix.test_task, 'spec/') && matrix.test_task || 'test-spec' }}
+          make ${{ StartsWith(matrix.test_task, 'spec/') && matrix.test_task || 'test-spec' }} ${{ matrix.yjit && 'RUN_OPTS=--yjit-call-threshold=1' || '' }}
         if: ${{ matrix.test_task == 'check' || matrix.test_task == 'test-spec' || StartsWith(matrix.test_task, 'spec/') }}
 
       - uses: ./src/.github/actions/slack
         with:
-          label: ${{ matrix.msystem }} / ${{ matrix.test_task }}
+          label: ${{ matrix.msystem }}${{ matrix.yjit && ' YJIT' || '' }} / ${{ matrix.test_task }}
           SLACK_WEBHOOK_URL: ${{ secrets.SIMPLER_ALERTS_URL }} # ruby-lang slack: ruby/simpler-alerts-bot
         if: ${{ failure() }}
 
