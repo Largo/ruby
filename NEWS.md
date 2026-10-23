@@ -640,10 +640,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
 ### YJIT
 
-* YJIT now supports Windows (mswin) on x64 CPUs.  Configure with
-  `win32\configure.bat --enable-yjit`, which requires `rustc` with the
-  `x86_64-pc-windows-msvc` target.  Only the release build is supported,
-  and MinGW is not.  [[Feature #18439]]
+* YJIT now supports Windows on x64 CPUs, both mswin and mingw.
+  On mswin, configure with `win32\configure.bat --enable-yjit`, which
+  requires `rustc` with the `x86_64-pc-windows-msvc` target.  On mingw,
+  configure with `--enable-yjit`, which requires the MSYS2 `rust` package
+  (a `rustc` with a `windows-gnu` target); it has been tested with UCRT64.
+  Only the release build is supported, and the static library is not.
+  [[Feature #18439]]
 
 [Bug #18661]: https://bugs.ruby-lang.org/issues/18661
 [Bug #18947]: https://bugs.ruby-lang.org/issues/18947

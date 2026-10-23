@@ -62,6 +62,26 @@ And you need to add `--with-opt-dir` option to `configure` command like:
 sh ../../ruby/configure -C --disable-install-doc --with-opt-dir=C:\Users\username\scoop\apps\msys2\current\ucrt64
 ```
 
+### YJIT
+
+If you want to build YJIT, install the MSYS2 `rust` package, whose `rustc`
+has a `windows-gnu` target, and configure with `--enable-yjit`:
+
+```bash
+pacman -S --needed $MINGW_PACKAGE_PREFIX-rust
+../src/configure -C --disable-install-doc --enable-yjit
+make
+```
+
+`configure` stops if the `rustc` found first on `PATH` does not target
+`windows-gnu`, such as rustup's default `x86_64-pc-windows-msvc` toolchain;
+put the MSYS2 one first or set `RUSTC`.  YJIT is supported only on x64 and
+only in YJIT's release mode, without the dev and stats builds, and only with
+the shared library: `--disable-shared` and `--enable-install-static-library`
+are rejected.  ZJIT is not supported.  It has been tested with UCRT64.  A YJIT
+build requires Windows 10 or later, as MSYS2 UCRT64 does, since the DLL
+imports `ProcessPrng` and `WaitOnAddress`.
+
 [RubyInstaller-Devkit]: https://rubyinstaller.org/
 [git-for-windows]: https://gitforwindows.org/
 [VSCode]: https://code.visualstudio.com/
