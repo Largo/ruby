@@ -3953,6 +3953,10 @@ AC_ARG_ENABLE(zjit,
     )]
 )
 
+dnl zjit uses Unix-only APIs (zjit/src/options.rs), so fail here rather than in rustc
+AS_CASE(["$target_os"], [mingw*], [AS_IF([test "$ZJIT_SUPPORT" != no],
+  [AC_MSG_ERROR([ZJIT is not supported on mingw])])])
+
 CARGO_BUILD_ARGS=
 YJIT_LIBS=
 JIT_CARGO_SUPPORT=no
@@ -3961,6 +3965,11 @@ AS_CASE(["${YJIT_SUPPORT}"],
     AS_IF([test x"$RUSTC" = "xno"],
         AC_MSG_ERROR([rustc is required. Installation instructions available at https://www.rust-lang.org/tools/install])
     )
+    dnl only the x64 release build has been tested on mingw (as on mswin)
+    AS_CASE(["$target_cpu-$target_os"],
+      [x64-mingw*], [AS_CASE(["$YJIT_SUPPORT"], [yes], [],
+                       [AC_MSG_ERROR([YJIT on mingw supports only the release build (--enable-yjit)])])],
+      [*-mingw*],   [AC_MSG_ERROR([YJIT on mingw is supported only on x64])])
     AS_CASE(["$target_os"], [mingw*], [
         dnl No --target is passed, so rustc must default to a windows-gnu target
         dnl (x86_64-pc-windows-gnu, or -gnullvm on CLANG64).  rustup's default

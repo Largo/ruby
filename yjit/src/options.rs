@@ -192,7 +192,7 @@ use crate::log::Log;
 
 // How to get a dev mode build, for the options that need the disasm feature
 const DEV_MODE_HINT: &str = if cfg!(windows) {
-    "but YJIT on mswin supports release builds only"
+    "but YJIT on Windows supports release builds only"
 } else {
     "i.e. ./configure --enable-yjit=dev"
 };
