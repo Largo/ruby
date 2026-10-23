@@ -4087,9 +4087,17 @@ AS_IF([test -n "$RUST_LIB"], [
     # absolute path to stop the "target" dir in src dir from interfering through VPATH
     RUST_LIB='$(TOP_BUILD_DIR)'/"${RUST_LIB}"
 ])
-dnl PE has no `ld -r` for the Rust std's TLS, so mingw links the archive itself, as mswin does
+dnl binutils cannot ld -r the Rust std on PE (TLS directory), so mingw links the archive as is
 AS_CASE(["$target_os"], [mingw*], [
-    AS_IF([test -n "$RUST_LIB"], [LIBS="$LIBS -lntdll -luserenv -lbcrypt -lsynchronization"])
+    AS_IF([test -n "$RUST_LIB"], [
+        AS_IF([test "$enable_shared" != yes || test "$INSTALL_STATIC_LIBRARY" != no],
+              [AC_MSG_ERROR([YJIT on mingw needs --enable-shared and does not support the static library])])
+        dnl from `rustc --print native-static-libs`, minus what LIBS already has (-lbcrypt)
+        dnl and what the Rust std imports by raw-dylib (WaitOnAddress, ProcessPrng)
+        LIBS="$LIBS -lntdll -luserenv"
+        dnl keep the archive out of libruby-static (mkexports input); the DLL gets it via $(OBJS)
+        LIBRUBY_A_OBJS='$(filter-out $(RUST_LIB),$(OBJS))'
+    ])
     RUST_LIBOBJ='$(RUST_LIB)'
 ], [RUST_LIBOBJ='$(RUST_LIB:.a=.$(OBJEXT))'])
 
@@ -4107,7 +4115,7 @@ AC_SUBST(X_ZJIT_LIBS, [$ZJIT_LIBS])dnl path to the .a library of ZJIT
 AC_SUBST(X_ZJIT_OBJ, [$ZJIT_OBJ])dnl for optionally building the C parts of ZJIT
 AC_SUBST(X_JIT_OBJ, [$JIT_OBJ])dnl for optionally building C glue code for Rust FFI
 AC_SUBST(X_RUST_LIB, [$RUST_LIB])dnl path to the rust .a library that contains either or both JITs
-AC_SUBST(X_RUST_LIBOBJ, [$RUST_LIBOBJ])dnl what of the rust library goes into the ruby library
+AC_SUBST(X_RUST_LIBOBJ, [$RUST_LIBOBJ])dnl the Rust object or archive linked into miniruby and the Ruby DLL
 AC_SUBST(X_RLIB_DIR, [$RLIB_DIR])dnl subpath of build directory for .rlib files
 AC_SUBST(JIT_CARGO_SUPPORT)dnl "no" or the cargo profile of the rust code
 }
